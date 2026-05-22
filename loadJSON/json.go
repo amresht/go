@@ -1,4 +1,5 @@
 package main
+
 /*
 @author				amresht
 @description		this is the main module for the Loading JSON text as defined in the conf.json
@@ -30,7 +31,7 @@ type CloudProvider struct {
 
 type MachineConfig struct {
 	CloudAPIBin  string `json:"CLOUD_API_BIN"`
-	InstanceTyep string `json:"INSTANCE_TYPE"`
+	InstanceType string `json:"INSTANCE_TYPE"`
 	Country      string `json:"COUNTRY"`
 	Region       string `json:"REGION"`
 }
@@ -54,16 +55,17 @@ var (
 )
 
 func init() {
-	file, err := os.OpenFile("C:\\AMRESH\\go\\src\\goApp\\logs\\App.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+	logPath := "App.log"
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	InfoLogger = log.New(file, "INFO:", log.Ldate|log.Ltime|log.Lshortfile)
-	DebugLogger = log.New(file, "DEBUG:", log.Ldate|log.Ltime|log.Lshortfile)
-	WarningLogger = log.New(file, "WARN:", log.Ldate|log.Ltime|log.Lshortfile)
-	ErrorLogger = log.New(file, "ERROR:", log.Ldate|log.Ltime|log.Lshortfile)
-	FatalLogger = log.New(file, "FATAL:", log.Ldate|log.Ltime|log.Lshortfile)
+	InfoLogger = log.New(file, "INFO: ", log.Ldate|log.Ltime|log.Lshortfile)
+	DebugLogger = log.New(file, "DEBUG: ", log.Ldate|log.Ltime|log.Lshortfile)
+	WarningLogger = log.New(file, "WARN: ", log.Ldate|log.Ltime|log.Lshortfile)
+	ErrorLogger = log.New(file, "ERROR: ", log.Ldate|log.Ltime|log.Lshortfile)
+	FatalLogger = log.New(file, "FATAL: ", log.Ldate|log.Ltime|log.Lshortfile)
 }
 
 func MyLoadJSON() MyConfig {
@@ -72,20 +74,18 @@ func MyLoadJSON() MyConfig {
 	jsonFile, err := os.Open("conf.json")
 	if err != nil {
 		fmt.Println(err)
-		FatalLogger.Println("Could not open json file")
-	} else {
-		InfoLogger.Println("JSON file opened successfully.....")
+		FatalLogger.Fatal("Could not open json file")
 	}
+	defer jsonFile.Close()
+
+	InfoLogger.Println("JSON file opened successfully.....")
 
 	byteValue, err := io.ReadAll(jsonFile)
 
 	if err != nil {
 		fmt.Println("Could not read JSON, file possibly corrupt")
-		FatalLogger.Println("Could not read JSON, file possibly corrupt")
-
+		FatalLogger.Fatal("Could not read JSON, file possibly corrupt")
 	}
-
-	jsonFile.Close()
 
 	var VarConfig MyConfig
 	err = json.Unmarshal(byteValue, &VarConfig)

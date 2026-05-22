@@ -1,4 +1,4 @@
-package main 
+package main
 
 /*
 @author			amresht
@@ -12,42 +12,41 @@ import (
 )
 
 type Node struct {
-	info interface{}
+	info any
 	next *Node
 }
 
-type List struct{
+type List struct {
 	head *Node
 }
 
-func (myList *List) append (d interface{}) {
+func (myList *List) append(d any) {
 	// assign value to this node
-	newNode := &Node{info: d, next:nil}
+	newNode := &Node{info: d, next: nil}
 	// if list is empty create a new head
-	if myList.head ==nil {
+	if myList.head == nil {
 		myList.head = newNode
 	} else {
 		current := myList.head
-		for current.next != nil{
-			current  = current.next
+		for current.next != nil {
+			current = current.next
 		}
-		current.next  = newNode
+		current.next = newNode
 	}
 } // end of method append
 
-
-func printList (myList *List) {
+func printList(myList *List) {
 	current := myList.head
 	for current != nil {
-		fmt.Printf ("-> %v", current.info)
-		current  = current.next
+		fmt.Printf("-> %v", current.info)
+		current = current.next
 	}
+	fmt.Println()
 }
-
 
 func main() {
 	singleLinkedList := List{}
-	for i =0; i<5;i++ {
+	for i := 0; i < 5; i++ {
 		singleLinkedList.append(rand.Intn(100))
 	}
 
