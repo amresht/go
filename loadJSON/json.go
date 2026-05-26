@@ -1,4 +1,4 @@
-package main
+package loadJSON
 /*
 @author				amresht
 @description		this is the main module for the Loading JSON text as defined in the conf.json
@@ -35,6 +35,11 @@ type MachineConfig struct {
 	Region       string `json:"REGION"`
 }
 
+type AuthProvider struct {
+	IssuerURL string `json:"ISSUER_URL"`
+	PublicKey string `json:"PUBLIC_KEY"`
+}
+
 type MyConfig struct {
 	AppLogPath     string          `json:"APP_LOGPATH"`
 	ErrLogPath     string          `json:"ERR_LOGPATH"`
@@ -43,6 +48,7 @@ type MyConfig struct {
 	DBConn         MySQLDBConn     `json:"DATABASE"`
 	CloudProviders []CloudProvider `json:"CLOUD_PROVIDERS"`
 	Consumers      []string        `json:"CONSUMERS"`
+	AuthProvider   AuthProvider    `json:"AUTH_PROVIDER"`
 }
 
 var (
@@ -71,8 +77,12 @@ func MyLoadJSON() MyConfig {
 
 	jsonFile, err := os.Open("conf.json")
 	if err != nil {
-		fmt.Println(err)
-		FatalLogger.Println("Could not open json file")
+		jsonFile, err = os.Open("loadJSON/conf.json")
+		if err != nil {
+			fmt.Println(err)
+			FatalLogger.Println("Could not open json file")
+			return MyConfig{}
+		}
 	} else {
 		InfoLogger.Println("JSON file opened successfully.....")
 	}
