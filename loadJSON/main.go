@@ -17,8 +17,10 @@ func main() {
 	varConfig := MyLoadJSON()
 
 	fmt.Println("Apps Log path:     " + varConfig.AppLogPath)
-	fmt.Println("DB Username:       " + varConfig.MySQLDBConn.DbUsername)
-	fmt.Println("Cloud API Binary:  " + varConfig.MachineConfig.CloudAPIBin) 
+	fmt.Println("DB Username:       " + varConfig.DBConn.DbUsername)
+	if len(varConfig.CloudProviders) > 0 {
+		fmt.Println("Cloud API Binary:  " + varConfig.CloudProviders[0].Machine.CloudAPIBin) 
+	}
 	
 	for i:=0; i< len(varConfig.CloudProviders) ; i++ {
 		fmt.Println("NAME:            " + varConfig.CloudProviders[i].Name)
