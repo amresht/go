@@ -47,7 +47,7 @@ func printList (myList *List) {
 
 func main() {
 	singleLinkedList := List{}
-	for i =0; i<5;i++ {
+	for i := 0; i<5;i++ {
 		singleLinkedList.append(rand.Intn(100))
 	}
 
