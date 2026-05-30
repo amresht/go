@@ -1,0 +1,118 @@
+definitions:
+  mymodule_internal_config.CloudProvider:
+    properties:
+      END_TIME:
+        type: integer
+      MACHINE_CONFIG:
+        $ref: '#/definitions/mymodule_internal_config.MachineConfig'
+      NAME:
+        type: string
+      RESOURCE_GROUP:
+        type: string
+      START_TIME:
+        type: integer
+      VALID:
+        type: string
+    type: object
+  mymodule_internal_config.MachineConfig:
+    properties:
+      CLOUD_API_BIN:
+        type: string
+      COUNTRY:
+        type: string
+      INSTANCE_TYPE:
+        description: Fixed typo from InstanceTyep
+        type: string
+      REGION:
+        type: string
+    type: object
+  mymodule_internal_config.MyConfig:
+    properties:
+      APP_LOGPATH:
+        type: string
+      CLOUD_PROVIDERS:
+        items:
+          $ref: '#/definitions/mymodule_internal_config.CloudProvider'
+        type: array
+      CONSUMERS:
+        items:
+          type: string
+        type: array
+      DATABASE:
+        allOf:
+        - $ref: '#/definitions/mymodule_internal_config.MySQLDBConn'
+        description: It was named DBConn, kept it DBConn
+      DEBUG_MODE:
+        type: string
+      ENV_TAG:
+        type: string
+      ERR_LOGPATH:
+        type: string
+    type: object
+  mymodule_internal_config.MySQLDBConn:
+    properties:
+      DB_PASSWORD:
+        type: string
+      DB_SERVER_FQDN:
+        type: string
+      DB_SERVER_IP:
+        type: string
+      DB_TIMEOUT:
+        type: string
+      DB_USERNAME:
+        type: string
+    type: object
+info:
+  contact: {}
+  description: This is a standalone Gin server for decoupled S3 object fetching and
+    configurations.
+  title: High-Performance Gin Service API
+  version: "1.0"
+paths:
+  /config:
+    get:
+      description: Retrieves the dynamically loaded application configuration
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/mymodule_internal_config.MyConfig'
+      summary: Get application config
+      tags:
+      - config
+  /linkedlist:
+    get:
+      description: Retrieves a sample linked list converted to an array
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Test Linked List
+      tags:
+      - linkedlist
+  /objects:
+    get:
+      description: Fetches a list of S3 objects from the configured bucket
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties: true
+            type: object
+      summary: List S3 Objects
+      tags:
+      - s3
+swagger: "2.0"
