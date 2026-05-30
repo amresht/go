@@ -1,0 +1,180 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "This is a standalone Gin server for decoupled S3 object fetching and configurations.",
+        "title": "High-Performance Gin Service API",
+        "contact": {},
+        "version": "1.0"
+    },
+    "paths": {
+        "/config": {
+            "get": {
+                "description": "Retrieves the dynamically loaded application configuration",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "config"
+                ],
+                "summary": "Get application config",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/mymodule_internal_config.MyConfig"
+                        }
+                    }
+                }
+            }
+        },
+        "/linkedlist": {
+            "get": {
+                "description": "Retrieves a sample linked list converted to an array",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "linkedlist"
+                ],
+                "summary": "Test Linked List",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/objects": {
+            "get": {
+                "description": "Fetches a list of S3 objects from the configured bucket",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "s3"
+                ],
+                "summary": "List S3 Objects",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "mymodule_internal_config.CloudProvider": {
+            "type": "object",
+            "properties": {
+                "END_TIME": {
+                    "type": "integer"
+                },
+                "MACHINE_CONFIG": {
+                    "$ref": "#/definitions/mymodule_internal_config.MachineConfig"
+                },
+                "NAME": {
+                    "type": "string"
+                },
+                "RESOURCE_GROUP": {
+                    "type": "string"
+                },
+                "START_TIME": {
+                    "type": "integer"
+                },
+                "VALID": {
+                    "type": "string"
+                }
+            }
+        },
+        "mymodule_internal_config.MachineConfig": {
+            "type": "object",
+            "properties": {
+                "CLOUD_API_BIN": {
+                    "type": "string"
+                },
+                "COUNTRY": {
+                    "type": "string"
+                },
+                "INSTANCE_TYPE": {
+                    "description": "Fixed typo from InstanceTyep",
+                    "type": "string"
+                },
+                "REGION": {
+                    "type": "string"
+                }
+            }
+        },
+        "mymodule_internal_config.MyConfig": {
+            "type": "object",
+            "properties": {
+                "APP_LOGPATH": {
+                    "type": "string"
+                },
+                "CLOUD_PROVIDERS": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/mymodule_internal_config.CloudProvider"
+                    }
+                },
+                "CONSUMERS": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "DATABASE": {
+                    "description": "It was named DBConn, kept it DBConn",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/mymodule_internal_config.MySQLDBConn"
+                        }
+                    ]
+                },
+                "DEBUG_MODE": {
+                    "type": "string"
+                },
+                "ENV_TAG": {
+                    "type": "string"
+                },
+                "ERR_LOGPATH": {
+                    "type": "string"
+                }
+            }
+        },
+        "mymodule_internal_config.MySQLDBConn": {
+            "type": "object",
+            "properties": {
+                "DB_PASSWORD": {
+                    "type": "string"
+                },
+                "DB_SERVER_FQDN": {
+                    "type": "string"
+                },
+                "DB_SERVER_IP": {
+                    "type": "string"
+                },
+                "DB_TIMEOUT": {
+                    "type": "string"
+                },
+                "DB_USERNAME": {
+                    "type": "string"
+                }
+            }
+        }
+    }
+}
