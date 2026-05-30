@@ -30,7 +30,7 @@ type CloudProvider struct {
 
 type MachineConfig struct {
 	CloudAPIBin  string `json:"CLOUD_API_BIN"`
-	InstanceTyep string `json:"INSTANCE_TYPE"`
+	InstanceType string `json:"INSTANCE_TYPE"`
 	Country      string `json:"COUNTRY"`
 	Region       string `json:"REGION"`
 }
@@ -54,7 +54,7 @@ var (
 )
 
 func init() {
-	file, err := os.OpenFile("C:\\AMRESH\\go\\src\\goApp\\logs\\App.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+	file, err := os.OpenFile("app.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -92,9 +92,38 @@ func MyLoadJSON() MyConfig {
 	if err != nil {
 		fmt.Println(err)
 		FatalLogger.Println(err)
+		os.Exit(1)
 	} else {
 		InfoLogger.Println("JSON config loaded successfully.....")
 	}
-	return VarConfig
 
+	validateConfig(VarConfig)
+
+	return VarConfig
+}
+
+func validateConfig(config MyConfig) {
+	// Validate database connection parameters (mandatory fields)
+	if config.DBConn.DbUsername == "" || config.DBConn.DbIpAddress == "" {
+		FatalLogger.Println("Missing mandatory database connection parameters (DB_USERNAME or DB_SERVER_IP)")
+		os.Exit(1)
+	}
+
+	for _, provider := range config.CloudProviders {
+		// Validate missing binary
+		if provider.Machine.CloudAPIBin == "" {
+			FatalLogger.Printf("Missing CloudAPIBin for provider %s\n", provider.Name)
+			os.Exit(1)
+		}
+		// Validate binary existence
+		if _, err := os.Stat(provider.Machine.CloudAPIBin); os.IsNotExist(err) {
+			FatalLogger.Printf("CloudAPIBin path does not exist for provider %s: %s\n", provider.Name, provider.Machine.CloudAPIBin)
+			os.Exit(1)
+		}
+		// Validate instance type
+		if provider.Machine.InstanceType == "" {
+			FatalLogger.Printf("Missing InstanceType for provider %s\n", provider.Name)
+			os.Exit(1)
+		}
+	}
 }

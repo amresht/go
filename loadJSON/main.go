@@ -17,12 +17,12 @@ func main() {
 	varConfig := MyLoadJSON()
 
 	fmt.Println("Apps Log path:     " + varConfig.AppLogPath)
-	fmt.Println("DB Username:       " + varConfig.MySQLDBConn.DbUsername)
-	fmt.Println("Cloud API Binary:  " + varConfig.MachineConfig.CloudAPIBin) 
+	fmt.Println("DB Username:       " + varConfig.DBConn.DbUsername)
 	
 	for i:=0; i< len(varConfig.CloudProviders) ; i++ {
 		fmt.Println("NAME:            " + varConfig.CloudProviders[i].Name)
 	  fmt.Println("Resource Group:    " + varConfig.CloudProviders[i].ResourceGroup)
+		fmt.Println("Cloud API Binary:  " + varConfig.CloudProviders[i].Machine.CloudAPIBin)
 	}
 	
 	for j:=0; j< len(varConfig.Consumers) ; j++ {
