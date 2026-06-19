@@ -1,4 +1,4 @@
-package main
+package loadjson
 /*
 @author				amresht
 @description		this is the main module for the Loading JSON text as defined in the conf.json
@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 )
 
 type MySQLDBConn struct {
@@ -54,7 +55,9 @@ var (
 )
 
 func init() {
-	file, err := os.OpenFile("C:\\AMRESH\\go\\src\\goApp\\logs\\App.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+	logPath := GetLogPath()
+	os.MkdirAll(filepath.Dir(logPath), 0755)
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatal(err)
 	}
