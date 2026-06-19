@@ -1,4 +1,4 @@
-package main
+package awslambda
 
 import (
 	"context"
@@ -44,6 +44,6 @@ func LambdaHandler(ctx context.Context) (int, error) {
 	return invokeCount, nil
 }
 
-func main() {
+func Start() {
 	lambda.Start(LambdaHandler)
 }

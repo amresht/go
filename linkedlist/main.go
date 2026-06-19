@@ -1,4 +1,4 @@
-package main 
+package linkedlist 
 
 /*
 @author			amresht
@@ -45,9 +45,9 @@ func printList (myList *List) {
 }
 
 
-func main() {
+func Run() {
 	singleLinkedList := List{}
-	for i =0; i<5;i++ {
+	for i := 0; i<5;i++ {
 		singleLinkedList.append(rand.Intn(100))
 	}
 
