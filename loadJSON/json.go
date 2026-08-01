@@ -36,8 +36,10 @@ type MachineConfig struct {
 }
 
 type AuthProvider struct {
-	IssuerURL string `json:"ISSUER_URL"`
-	PublicKey string `json:"PUBLIC_KEY"`
+	IssuerURL    string `json:"ISSUER_URL"`
+	PublicKey    string `json:"PUBLIC_KEY"`
+	JWKSEndpoint string `json:"JWKS_ENDPOINT"`
+	CacheTTL     string `json:"CACHE_TTL"`
 }
 
 type MyConfig struct {

@@ -26,8 +26,9 @@ func main() {
 
 	// Initialize the authentication middleware
 	authMiddleware, err := auth.NewMiddleware(auth.Config{
-		IssuerURL: cfg.AuthProvider.IssuerURL,
-		PublicKey: cfg.AuthProvider.PublicKey,
+		IssuerURL:    cfg.AuthProvider.IssuerURL,
+		JWKSEndpoint: cfg.AuthProvider.JWKSEndpoint,
+		CacheTTL:     cfg.AuthProvider.CacheTTL,
 	})
 	if err != nil {
 		log.Fatalf("failed to initialize auth middleware: %v", err)
