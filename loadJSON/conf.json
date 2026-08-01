@@ -48,5 +48,12 @@
         "api.bjy.mydomain.com",
         "api.web.mydomain.com",
         "api.oop.mydomain.com"
-    ]
+    ],
+
+    "AUTH_PROVIDER" : {
+        "ISSUER_URL" : "https://auth.mydomain.com",
+        "PUBLIC_KEY" : "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0rRW/GNCFwaslJGpAKLI\nBr8WwuKo4i1/rNTmeoekNzEi5r+HPELWJK2g9C4LzhX6FR4EUbikruUHRLa3+BIB\n4qqHPFyHArckkif0weZG04XukHVLdWAoDpe7ztL3GktVXO5AXG6IrTLMld9bfR+t\nRHnZ+CDm0M6aW8fOVveMV4PJ9lvMKH4kTCx9JVuXTxovCZdZBnE3BwQFpOzEbrJl\nsBSkFGEhXMsnT+NbD0H0XnF+kOx5XJ2P04cQG+V31OVpOs76sQ3gCQCAUIc1/07E\nOT6dleRO+MiJYowP15Q8RLowIMkSJ475auTk6yyHgYISJ3oKIaexEN1uTNAo2DyD\nqQIDAQAB\n-----END PUBLIC KEY-----\n",
+        "JWKS_ENDPOINT" : "https://auth.mydomain.com/.well-known/jwks.json",
+        "CACHE_TTL" : "1h"
+    }
 }
