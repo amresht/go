@@ -41,6 +41,17 @@ type MFAChallenge struct {
 	ExpiresAt time.Time
 }
 
+type AuditLog struct {
+	ID         int64     `json:"id"`
+	UserID     *int64    `json:"user_id,omitempty"`
+	EventType  string    `json:"event_type"`
+	IPAddress  string    `json:"ip_address"`
+	UserAgent  string    `json:"user_agent"`
+	DeviceName string    `json:"device_name"`
+	Location   string    `json:"location"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
 func InitDB(dbPath string) (*DB, error) {
 	sqlDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -105,7 +116,29 @@ func (db *DB) createTables() error {
 		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 	);`
 
-	queries := []string{usersTable, backupCodesTable, sessionsTable, mfaChallengesTable}
+	auditLogsTable := `
+	CREATE TABLE IF NOT EXISTS audit_logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER,
+		event_type TEXT NOT NULL,
+		ip_address TEXT,
+		user_agent TEXT,
+		device_name TEXT,
+		location TEXT,
+		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+	);`
+
+	passwordResetsTable := `
+	CREATE TABLE IF NOT EXISTS password_resets (
+		token TEXT PRIMARY KEY,
+		user_id INTEGER NOT NULL,
+		expires_at DATETIME NOT NULL,
+		used INTEGER NOT NULL DEFAULT 0,
+		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+	);`
+
+	queries := []string{usersTable, backupCodesTable, sessionsTable, mfaChallengesTable, auditLogsTable, passwordResetsTable}
 	for _, q := range queries {
 		if _, err := db.Exec(q); err != nil {
 			return err
@@ -352,4 +385,83 @@ func (db *DB) GetMFAChallenge(token string) (int64, error) {
 	_, _ = db.Exec(`DELETE FROM mfa_challenges WHERE token = ?`, token)
 
 	return userID, nil
+}
+
+// CreateAuditLog inserts a new audit log.
+func (db *DB) CreateAuditLog(userID *int64, eventType, ip, userAgent, device, location string) error {
+	_, err := db.Exec(`
+		INSERT INTO audit_logs (user_id, event_type, ip_address, user_agent, device_name, location)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, userID, eventType, ip, userAgent, device, location)
+	return err
+}
+
+// GetUserAuditLogs returns all audit logs for a user.
+func (db *DB) GetUserAuditLogs(userID int64) ([]AuditLog, error) {
+	rows, err := db.Query(`
+		SELECT id, user_id, event_type, ip_address, user_agent, device_name, location, timestamp
+		FROM audit_logs
+		WHERE user_id = ?
+		ORDER BY timestamp DESC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var logs []AuditLog
+	for rows.Next() {
+		var l AuditLog
+		var ts string
+		err := rows.Scan(&l.ID, &l.UserID, &l.EventType, &l.IPAddress, &l.UserAgent, &l.DeviceName, &l.Location, &ts)
+		if err != nil {
+			return nil, err
+		}
+		// Parse timestamp string to time.Time
+		l.Timestamp, _ = time.Parse("2006-01-02T15:04:05Z", ts)
+		if l.Timestamp.IsZero() {
+			l.Timestamp, _ = time.Parse("2006-01-02 15:04:05", ts)
+		}
+		logs = append(logs, l)
+	}
+	return logs, nil
+}
+
+// CreatePasswordReset creates a password reset token.
+func (db *DB) CreatePasswordReset(token string, userID int64, expiresAt time.Time) error {
+	_, err := db.Exec(`
+		INSERT INTO password_resets (token, user_id, expires_at)
+		VALUES (?, ?, ?)
+	`, token, userID, expiresAt)
+	return err
+}
+
+// VerifyAndUsePasswordReset retrieves the user ID associated with a valid, unused password reset token, and marks it as used.
+func (db *DB) VerifyAndUsePasswordReset(token string) (int64, error) {
+	row := db.QueryRow(`
+		SELECT user_id FROM password_resets
+		WHERE token = ? AND expires_at > ? AND used = 0
+	`, token, time.Now())
+
+	var userID int64
+	err := row.Scan(&userID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, err
+	}
+
+	_, _ = db.Exec(`UPDATE password_resets SET used = 1 WHERE token = ?`, token)
+	return userID, nil
+}
+
+// UpdateUserPassword updates the password hash of a user.
+func (db *DB) UpdateUserPassword(userID int64, passwordHash string) error {
+	_, err := db.Exec(`
+		UPDATE users
+		SET password_hash = ?
+		WHERE id = ?
+	`, passwordHash, userID)
+	return err
 }

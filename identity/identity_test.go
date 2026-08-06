@@ -288,3 +288,191 @@ func TestIdentityServiceFlow(t *testing.T) {
 		t.Errorf("Expected status 401 using a logged out session, got %d", w.Code)
 	}
 }
+
+func TestNewSecurityFlows(t *testing.T) {
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("Failed to initialize test DB: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+
+	// Register user
+	regReq := RegisterRequest{
+		Username: "newuser",
+		Email:    "new@example.com",
+		Password: "password123",
+	}
+	body, _ := json.Marshal(regReq)
+	req := httptest.NewRequest(http.MethodPost, "/api/register", bytes.NewBuffer(body))
+	w := httptest.NewRecorder()
+	server.RegisterHandler(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Expected 201, got %d", w.Code)
+	}
+
+	// Login user (normal login, registers device)
+	loginReq := LoginRequest{
+		Username:   "newuser",
+		Password:   "password123",
+		DeviceName: "iPhone 15 Pro",
+		Location:   "New York, NY",
+	}
+	body, _ = json.Marshal(loginReq)
+	req = httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewBuffer(body))
+	req.Header.Set("User-Agent", "iOS-App")
+	w = httptest.NewRecorder()
+	server.LoginHandler(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d", w.Code)
+	}
+
+	var loginResp map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &loginResp)
+	token := loginResp["token"].(string)
+
+	// 1. Session Validation
+	req = httptest.NewRequest(http.MethodGet, "/api/session/validate", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	server.AuthMiddleware(server.SessionValidateHandler)(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("Expected 200, got %d", w.Code)
+	}
+	var valResp map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &valResp)
+	if valResp["status"] != "success" {
+		t.Errorf("Expected validate success, got: %v", valResp)
+	}
+
+	// 2. Token Refresh
+	req = httptest.NewRequest(http.MethodPost, "/api/session/refresh", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	server.AuthMiddleware(server.SessionRefreshHandler)(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 on refresh, got %d. Body: %s", w.Code, w.Body.String())
+	}
+	var refreshResp map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &refreshResp)
+	newToken := refreshResp["token"].(string)
+	if newToken == "" || newToken == token {
+		t.Errorf("Expected new different token, got: %s", newToken)
+	}
+
+	// Old token should now be invalid/revoked
+	req = httptest.NewRequest(http.MethodGet, "/api/session/validate", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	server.AuthMiddleware(server.SessionValidateHandler)(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("Expected old token to be unauthorized after refresh, got %d", w.Code)
+	}
+
+	// New token should be valid
+	req = httptest.NewRequest(http.MethodGet, "/api/session/validate", nil)
+	req.Header.Set("Authorization", "Bearer "+newToken)
+	w = httptest.NewRecorder()
+	server.AuthMiddleware(server.SessionValidateHandler)(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("Expected new token to be valid, got %d", w.Code)
+	}
+
+	// 3. Password Reset Flow
+	resetReq := PasswordResetRequestPayload{
+		Email: "new@example.com",
+	}
+	body, _ = json.Marshal(resetReq)
+	req = httptest.NewRequest(http.MethodPost, "/api/password-reset/request", bytes.NewBuffer(body))
+	w = httptest.NewRecorder()
+	server.PasswordResetRequestHandler(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 on reset request, got %d", w.Code)
+	}
+	var resetResp map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &resetResp)
+	resetToken := resetResp["token"].(string)
+	if resetToken == "" {
+		t.Fatalf("Expected password reset token")
+	}
+
+	// Complete Reset with invalid token
+	completeReq := PasswordResetCompletePayload{
+		Token:       "invalid-token",
+		NewPassword: "newpassword789",
+	}
+	body, _ = json.Marshal(completeReq)
+	req = httptest.NewRequest(http.MethodPost, "/api/password-reset/complete", bytes.NewBuffer(body))
+	w = httptest.NewRecorder()
+	server.PasswordResetCompleteHandler(w, req)
+	if w.Code == http.StatusOK {
+		t.Errorf("Expected error completing reset with invalid token")
+	}
+
+	// Complete Reset with valid token
+	completeReq.Token = resetToken
+	body, _ = json.Marshal(completeReq)
+	req = httptest.NewRequest(http.MethodPost, "/api/password-reset/complete", bytes.NewBuffer(body))
+	w = httptest.NewRecorder()
+	server.PasswordResetCompleteHandler(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("Expected 200 on complete reset, got %d. Body: %s", w.Code, w.Body.String())
+	}
+
+	// Verify we can login with the new password
+	loginReq2 := LoginRequest{
+		Username:   "newuser",
+		Password:   "newpassword789",
+		DeviceName: "iPad Mini",
+		Location:   "Boston, MA",
+	}
+	body, _ = json.Marshal(loginReq2)
+	req = httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewBuffer(body))
+	w = httptest.NewRecorder()
+	server.LoginHandler(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("Expected successful login with new password, got %d", w.Code)
+	}
+	var loginResp2 map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &loginResp2)
+	token2 := loginResp2["token"].(string)
+
+	// 4. Audit logs checking
+	req = httptest.NewRequest(http.MethodGet, "/api/audit-logs", nil)
+	req.Header.Set("Authorization", "Bearer "+token2)
+	w = httptest.NewRecorder()
+	server.AuthMiddleware(server.GetAuditLogsHandler)(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 on get audit logs, got %d", w.Code)
+	}
+
+	var auditResp map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &auditResp)
+	logsList, ok := auditResp["logs"].([]interface{})
+	if !ok {
+		t.Fatalf("Expected list of logs, got: %v", auditResp["logs"])
+	}
+
+	// Should have multiple audit logs: register, login_success, token_refresh, password_reset_request, password_reset_complete, login_success
+	if len(logsList) < 5 {
+		t.Errorf("Expected at least 5 audit logs, got %d", len(logsList))
+	}
+
+	// Verify some metadata in the logs
+	foundDevice := false
+	for _, lVal := range logsList {
+		lMap := lVal.(map[string]interface{})
+		eventType := lMap["event_type"].(string)
+		deviceName := lMap["device_name"].(string)
+		location := lMap["location"].(string)
+
+		if eventType == "login_success" && deviceName == "iPhone 15 Pro" && location == "New York, NY" {
+			foundDevice = true
+		}
+	}
+	if !foundDevice {
+		t.Errorf("Expected to find specific login_success device metadata in audit logs")
+	}
+}
+

@@ -33,6 +33,8 @@ func main() {
 	mux.HandleFunc("/api/register", server.RegisterHandler)
 	mux.HandleFunc("/api/login", server.LoginHandler)
 	mux.HandleFunc("/api/login/mfa", server.LoginMFAHandler)
+	mux.HandleFunc("/api/password-reset/request", server.PasswordResetRequestHandler)
+	mux.HandleFunc("/api/password-reset/complete", server.PasswordResetCompleteHandler)
 
 	// Authenticated routes
 	mux.HandleFunc("/api/mfa/setup", server.AuthMiddleware(server.MFASetupHandler))
@@ -40,6 +42,9 @@ func main() {
 	mux.HandleFunc("/api/sessions", server.AuthMiddleware(server.GetSessionsHandler))
 	mux.HandleFunc("/api/sessions/revoke", server.AuthMiddleware(server.RevokeSessionHandler))
 	mux.HandleFunc("/api/logout", server.AuthMiddleware(server.LogoutHandler))
+	mux.HandleFunc("/api/session/validate", server.AuthMiddleware(server.SessionValidateHandler))
+	mux.HandleFunc("/api/session/refresh", server.AuthMiddleware(server.SessionRefreshHandler))
+	mux.HandleFunc("/api/audit-logs", server.AuthMiddleware(server.GetAuditLogsHandler))
 
 	// Health check route
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
