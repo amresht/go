@@ -10,14 +10,19 @@ import (
 )
 
 func main() {
-	// 1. Determine DB path (default: identity.db)
+	// 1. Determine DB path / mode
 	dbPath := os.Getenv("IDENTITY_DB_PATH")
-	if dbPath == "" {
-		dbPath = "identity.db"
-	}
 
-	log.Printf("Initializing isolated identity database at: %s", dbPath)
-	db, err := identity.InitDB(dbPath)
+	var db *identity.DB
+	var err error
+
+	if dbPath == ":memory:" {
+		log.Printf("Initializing in-memory SQLite database for testing...")
+		db, err = identity.InitDB(dbPath)
+	} else {
+		log.Printf("Initializing production MariaDB database connection...")
+		db, err = identity.InitDB("")
+	}
 	if err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
