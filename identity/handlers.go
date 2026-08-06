@@ -134,6 +134,9 @@ func (s *Server) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&userID, "register", ip, userAgent, device, location)
+
 	s.writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"status":  "success",
 		"message": "User registered successfully",
@@ -169,6 +172,8 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip, userAgent, device, location := s.getClientMetadata(r, req.DeviceName, req.Location)
+
 	user, err := s.db.GetUserByUsername(req.Username)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "Database error checking credentials")
@@ -176,34 +181,16 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user == nil {
+		_ = s.db.CreateAuditLog(nil, "login_failure", ip, userAgent, device, location)
 		s.writeError(w, http.StatusUnauthorized, "Invalid username or password")
 		return
 	}
 
 	err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password))
 	if err != nil {
+		_ = s.db.CreateAuditLog(&user.ID, "login_failure", ip, userAgent, device, location)
 		s.writeError(w, http.StatusUnauthorized, "Invalid username or password")
 		return
-	}
-
-	// Capture device IP and details
-	ip := r.Header.Get("X-Forwarded-For")
-	if ip == "" {
-		ip = r.Header.Get("X-Real-IP")
-	}
-	if ip == "" {
-		ip = r.RemoteAddr
-	}
-
-	userAgent := r.UserAgent()
-
-	device := req.DeviceName
-	if device == "" {
-		device = "Unknown Device"
-	}
-	location := req.Location
-	if location == "" {
-		location = "Unknown Location"
 	}
 
 	// Check if MFA is enabled
@@ -219,6 +206,8 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusInternalServerError, "Failed to persist MFA challenge")
 			return
 		}
+
+		_ = s.db.CreateAuditLog(&user.ID, "login_mfa_required", ip, userAgent, device, location)
 
 		s.writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "mfa_required",
@@ -241,6 +230,8 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "Failed to create session")
 		return
 	}
+
+	_ = s.db.CreateAuditLog(&user.ID, "login_success", ip, userAgent, device, location)
 
 	s.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status": "success",
@@ -276,6 +267,8 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "MFAToken and code are required")
 		return
 	}
+
+	ip, userAgent, device, location := s.getClientMetadata(r, req.DeviceName, req.Location)
 
 	userID, err := s.db.GetMFAChallenge(req.MFAToken)
 	if err != nil {
@@ -317,6 +310,7 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !validCode {
+		_ = s.db.CreateAuditLog(&user.ID, "login_mfa_failure", ip, userAgent, device, location)
 		s.writeError(w, http.StatusUnauthorized, "Invalid verification code or recovery backup code")
 		return
 	}
@@ -328,31 +322,14 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := r.Header.Get("X-Forwarded-For")
-	if ip == "" {
-		ip = r.Header.Get("X-Real-IP")
-	}
-	if ip == "" {
-		ip = r.RemoteAddr
-	}
-
-	userAgent := r.UserAgent()
-
-	device := req.DeviceName
-	if device == "" {
-		device = "Unknown Device"
-	}
-	location := req.Location
-	if location == "" {
-		location = "Unknown Location"
-	}
-
 	expiresAt := time.Now().Add(24 * time.Hour)
 	err = s.db.CreateSession(sessionToken, user.ID, device, location, ip, userAgent, expiresAt)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "Failed to create session")
 		return
 	}
+
+	_ = s.db.CreateAuditLog(&user.ID, "login_success", ip, userAgent, device, location)
 
 	s.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status": "success",
@@ -436,6 +413,9 @@ func (s *Server) MFASetupHandler(w http.ResponseWriter, r *http.Request) {
 		qrCodeURL = fmt.Sprintf("https://chart.googleapis.com/chart?chs=200x200&chld=M|0&cht=qr&chl=%s", url.QueryEscape(otpauthURL))
 	}
 
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&user.ID, "mfa_setup_initiated", ip, userAgent, device, location)
+
 	s.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":         "success",
 		"mfa_type":       mfaType,
@@ -506,6 +486,9 @@ func (s *Server) MFAVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "Failed to enable MFA for user")
 		return
 	}
+
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&user.ID, "mfa_enabled", ip, userAgent, device, location)
 
 	s.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":  "success",
@@ -598,6 +581,9 @@ func (s *Server) RevokeSessionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&session.UserID, "session_revoked", ip, userAgent, device, location)
+
 	s.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":  "success",
 		"message": "Session revoked successfully",
@@ -622,8 +608,246 @@ func (s *Server) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&session.UserID, "logout", ip, userAgent, device, location)
+
 	s.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":  "success",
 		"message": "Logged out successfully",
+	})
+}
+
+func (s *Server) getClientMetadata(r *http.Request, deviceName, location string) (string, string, string, string) {
+	ip := r.Header.Get("X-Forwarded-For")
+	if ip == "" {
+		ip = r.Header.Get("X-Real-IP")
+	}
+	if ip == "" {
+		ip = r.RemoteAddr
+	}
+
+	userAgent := r.UserAgent()
+
+	device := deviceName
+	if device == "" {
+		device = "Unknown Device"
+	}
+	loc := location
+	if loc == "" {
+		loc = "Unknown Location"
+	}
+	return ip, userAgent, device, loc
+}
+
+func (s *Server) SessionValidateHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	session := getSessionFromContext(r)
+	if session == nil {
+		s.writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	user, err := s.db.GetUserByID(session.UserID)
+	if err != nil || user == nil {
+		s.writeError(w, http.StatusUnauthorized, "User not found")
+		return
+	}
+
+	s.writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":  "success",
+		"session": session,
+		"user": map[string]interface{}{
+			"id":       user.ID,
+			"username": user.Username,
+			"email":    user.Email,
+		},
+	})
+}
+
+type TokenRefreshRequest struct {
+	Token string `json:"token"`
+}
+
+func (s *Server) SessionRefreshHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	session := getSessionFromContext(r)
+	if session == nil {
+		s.writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	newToken, err := GenerateToken()
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to generate session token")
+		return
+	}
+
+	ip, userAgent, device, location := s.getClientMetadata(r, session.DeviceName, session.Location)
+	expiresAt := time.Now().Add(24 * time.Hour)
+
+	err = s.db.CreateSession(newToken, session.UserID, device, location, ip, userAgent, expiresAt)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to create new session during refresh")
+		return
+	}
+
+	_, _ = s.db.RevokeSession(session.UserID, session.ID)
+
+	_ = s.db.CreateAuditLog(&session.UserID, "token_refresh", ip, userAgent, device, location)
+
+	s.writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status": "success",
+		"token":  newToken,
+	})
+}
+
+type PasswordResetRequestPayload struct {
+	Email    string `json:"email"`
+	Username string `json:"username"`
+}
+
+func (s *Server) PasswordResetRequestHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req PasswordResetRequestPayload
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if req.Email == "" && req.Username == "" {
+		s.writeError(w, http.StatusBadRequest, "Email or username is required")
+		return
+	}
+
+	var user *User
+	var err error
+	if req.Email != "" {
+		user, err = s.db.GetUserByEmail(req.Email)
+	} else {
+		user, err = s.db.GetUserByUsername(req.Username)
+	}
+
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Database error looking up user")
+		return
+	}
+
+	if user == nil {
+		s.writeError(w, http.StatusNotFound, "User not found")
+		return
+	}
+
+	token, err := GenerateToken()
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to generate reset token")
+		return
+	}
+
+	expiresAt := time.Now().Add(1 * time.Hour)
+	err = s.db.CreatePasswordReset(token, user.ID, expiresAt)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to register password reset")
+		return
+	}
+
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&user.ID, "password_reset_request", ip, userAgent, device, location)
+
+	s.writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":  "success",
+		"message": "Password reset token generated successfully",
+		"token":   token,
+	})
+}
+
+type PasswordResetCompletePayload struct {
+	Token       string `json:"token"`
+	NewPassword string `json:"new_password"`
+}
+
+func (s *Server) PasswordResetCompleteHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req PasswordResetCompletePayload
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+
+	if req.Token == "" || req.NewPassword == "" {
+		s.writeError(w, http.StatusBadRequest, "Token and new password are required")
+		return
+	}
+
+	if len(req.NewPassword) < 6 {
+		s.writeError(w, http.StatusBadRequest, "Password must be at least 6 characters long")
+		return
+	}
+
+	userID, err := s.db.VerifyAndUsePasswordReset(req.Token)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Database error validating reset token")
+		return
+	}
+
+	if userID == 0 {
+		s.writeError(w, http.StatusBadRequest, "Invalid or expired password reset token")
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to hash new password")
+		return
+	}
+
+	err = s.db.UpdateUserPassword(userID, string(hash))
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to update password in database")
+		return
+	}
+
+	ip, userAgent, device, location := s.getClientMetadata(r, "", "")
+	_ = s.db.CreateAuditLog(&userID, "password_reset_complete", ip, userAgent, device, location)
+
+	s.writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":  "success",
+		"message": "Password has been reset successfully",
+	})
+}
+
+func (s *Server) GetAuditLogsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	session := getSessionFromContext(r)
+	if session == nil {
+		s.writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	logs, err := s.db.GetUserAuditLogs(session.UserID)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Database error retrieving audit logs")
+		return
+	}
+
+	s.writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status": "success",
+		"logs":   logs,
 	})
 }
