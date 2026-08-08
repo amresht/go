@@ -6,17 +6,71 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
+type RateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+	window   time.Duration
+	maxLimit int
+}
+
+func NewRateLimiter(window time.Duration, maxLimit int) *RateLimiter {
+	return &RateLimiter{
+		attempts: make(map[string][]time.Time),
+		window:   window,
+		maxLimit: maxLimit,
+	}
+}
+
+func (rl *RateLimiter) IsBlocked(key string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := time.Now()
+	times, exists := rl.attempts[key]
+	if !exists {
+		return false
+	}
+
+	var validAttempts []time.Time
+	for _, t := range times {
+		if now.Sub(t) < rl.window {
+			validAttempts = append(validAttempts, t)
+		}
+	}
+	rl.attempts[key] = validAttempts
+
+	return len(validAttempts) >= rl.maxLimit
+}
+
+func (rl *RateLimiter) RecordFailedAttempt(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	rl.attempts[key] = append(rl.attempts[key], time.Now())
+}
+
+func (rl *RateLimiter) Reset(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	delete(rl.attempts, key)
+}
+
 type Server struct {
-	db *DB
+	db          *DB
+	rateLimiter *RateLimiter
 }
 
 func NewServer(db *DB) *Server {
-	return &Server{db: db}
+	return &Server{
+		db:          db,
+		rateLimiter: NewRateLimiter(5*time.Minute, 5),
+	}
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) {
@@ -277,6 +331,25 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 1. Get IP address
+	ip := r.Header.Get("X-Forwarded-For")
+	if ip == "" {
+		ip = r.Header.Get("X-Real-IP")
+	}
+	if ip == "" {
+		ip = r.RemoteAddr
+	}
+
+	// 2. Early rate limit checks on IP and MFAToken before DB lookup
+	if s.rateLimiter.IsBlocked(ip) {
+		s.writeError(w, http.StatusTooManyRequests, "Too many failed attempts. Please try again later.")
+		return
+	}
+	if s.rateLimiter.IsBlocked(req.MFAToken) {
+		s.writeError(w, http.StatusTooManyRequests, "Too many failed attempts. Please try again later.")
+		return
+	}
+
 	userID, err := s.db.GetMFAChallenge(req.MFAToken)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "Database error validating challenge")
@@ -284,6 +357,7 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if userID == 0 {
+		s.rateLimiter.RecordFailedAttempt(ip)
 		s.writeError(w, http.StatusUnauthorized, "Invalid or expired MFA challenge token")
 		return
 	}
@@ -295,7 +369,15 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user == nil {
+		s.rateLimiter.RecordFailedAttempt(ip)
 		s.writeError(w, http.StatusUnauthorized, "User not found")
+		return
+	}
+
+	// 3. Early rate limit check on User ID before database lookup or slow cryptographic hashing
+	userKey := fmt.Sprintf("user:%d", user.ID)
+	if s.rateLimiter.IsBlocked(userKey) {
+		s.writeError(w, http.StatusTooManyRequests, "Too many failed attempts. Please try again later.")
 		return
 	}
 
@@ -317,23 +399,24 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !validCode {
+		s.rateLimiter.RecordFailedAttempt(ip)
+		s.rateLimiter.RecordFailedAttempt(req.MFAToken)
+		s.rateLimiter.RecordFailedAttempt(userKey)
+
 		s.writeError(w, http.StatusUnauthorized, "Invalid verification code or recovery backup code")
 		return
 	}
+
+	// Reset failed attempts on success
+	s.rateLimiter.Reset(ip)
+	s.rateLimiter.Reset(req.MFAToken)
+	s.rateLimiter.Reset(userKey)
 
 	// Validated! Create session
 	sessionToken, err := GenerateToken()
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "Failed to generate session token")
 		return
-	}
-
-	ip := r.Header.Get("X-Forwarded-For")
-	if ip == "" {
-		ip = r.Header.Get("X-Real-IP")
-	}
-	if ip == "" {
-		ip = r.RemoteAddr
 	}
 
 	userAgent := r.UserAgent()
