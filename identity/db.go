@@ -1,11 +1,13 @@
 package identity
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 )
 
@@ -47,10 +49,14 @@ func InitDB(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
 	}
 
-	// Enforce foreign key constraints in sqlite
-	if _, err := sqlDB.Exec("PRAGMA foreign_keys = ON;"); err != nil {
+	// For SQLite, limit the connection pool to 1 to prevent "database is locked" errors
+	// and ensure in-memory (:memory:) databases share the exact same database.
+	sqlDB.SetMaxOpenConns(1)
+
+	// Enforce foreign key constraints and set busy timeout in sqlite
+	if _, err := sqlDB.Exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
+		return nil, fmt.Errorf("failed to enable foreign keys/busy timeout: %w", err)
 	}
 
 	db := &DB{sqlDB}
@@ -80,9 +86,14 @@ func (db *DB) createTables() error {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL,
 		code TEXT NOT NULL,
+		fast_hash TEXT,
+		slow_hash TEXT,
 		used INTEGER NOT NULL DEFAULT 0,
 		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 	);`
+
+	backupCodesIndex := `
+	CREATE INDEX IF NOT EXISTS idx_backup_codes_user_fast ON backup_codes(user_id, fast_hash);`
 
 	sessionsTable := `
 	CREATE TABLE IF NOT EXISTS sessions (
@@ -105,7 +116,7 @@ func (db *DB) createTables() error {
 		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 	);`
 
-	queries := []string{usersTable, backupCodesTable, sessionsTable, mfaChallengesTable}
+	queries := []string{usersTable, backupCodesTable, backupCodesIndex, sessionsTable, mfaChallengesTable}
 	for _, q := range queries {
 		if _, err := db.Exec(q); err != nil {
 			return err
@@ -200,7 +211,7 @@ func (db *DB) UpdateUserMFA(userID int64, enabled bool, secret, mfaType string) 
 	return err
 }
 
-// SaveBackupCodes saves multiple backup codes for a user.
+// SaveBackupCodes saves multiple backup codes for a user in the new indexed format.
 func (db *DB) SaveBackupCodes(userID int64, codes []string) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -214,14 +225,20 @@ func (db *DB) SaveBackupCodes(userID int64, codes []string) error {
 		return err
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO backup_codes (user_id, code, used) VALUES (?, ?, 0)`)
+	stmt, err := tx.Prepare(`INSERT INTO backup_codes (user_id, code, fast_hash, slow_hash, used) VALUES (?, ?, ?, ?, 0)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for _, code := range codes {
-		if _, err := stmt.Exec(userID, code); err != nil {
+		fHash := fastHash(code)
+		sHash, err := slowHash(code)
+		if err != nil {
+			return err
+		}
+		// For security, do not store plaintext code in the code column for new backup codes
+		if _, err := stmt.Exec(userID, "", fHash, sHash); err != nil {
 			return err
 		}
 	}
@@ -231,27 +248,135 @@ func (db *DB) SaveBackupCodes(userID int64, codes []string) error {
 
 // UseBackupCode verifies if a backup code is valid and marks it used.
 func (db *DB) UseBackupCode(userID int64, code string) (bool, error) {
+	fHash := fastHash(code)
+
+	// Step 1: Query for indexed backup code using fast_hash
 	row := db.QueryRow(`
-		SELECT id FROM backup_codes
-		WHERE user_id = ? AND code = ? AND used = 0
+		SELECT id, coalesce(slow_hash, '') FROM backup_codes
+		WHERE user_id = ? AND fast_hash = ? AND used = 0
 		LIMIT 1
-	`, userID, code)
+	`, userID, fHash)
 
 	var id int64
-	err := row.Scan(&id)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+	var sHash string
+	err := row.Scan(&id, &sHash)
+	if err == nil {
+		// Found indexed backup code!
+		// Perform a single slow cryptographic validation check (bcrypt)
+		err = bcrypt.CompareHashAndPassword([]byte(sHash), []byte(code))
+		if err != nil {
+			return false, nil // Cryptographic check failed
 		}
+
+		// Mark it as used
+		_, err = db.Exec(`UPDATE backup_codes SET used = 1 WHERE id = ?`, id)
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 
-	_, err = db.Exec(`UPDATE backup_codes SET used = 1 WHERE id = ?`, id)
+	// Step 2: No indexed backup code found. Fall back to legacy unindexed codes.
+	// Only fall back to sequential verification if the user exists/is an active account.
+	rows, err := db.Query(`
+		SELECT id, code FROM backup_codes
+		WHERE user_id = ? AND used = 0 AND code != '' AND (fast_hash IS NULL OR fast_hash = '')
+	`, userID)
 	if err != nil {
 		return false, err
 	}
+	defer rows.Close()
 
-	return true, nil
+	type legacyCode struct {
+		id   int64
+		code string
+	}
+	var legacyCodes []legacyCode
+	for rows.Next() {
+		var lc legacyCode
+		if err := rows.Scan(&lc.id, &lc.code); err == nil {
+			legacyCodes = append(legacyCodes, lc)
+		}
+	}
+	rows.Close()
+
+	// Perform sequential fallback verification
+	for _, lc := range legacyCodes {
+		if lc.code == code {
+			// Found a legacy match! Mark it as used
+			_, err = db.Exec(`UPDATE backup_codes SET used = 1 WHERE id = ?`, lc.id)
+			if err != nil {
+				return false, err
+			}
+
+			// Trigger a background upgrade of the user's remaining codes
+			go func() {
+				_ = db.MigrateLegacyBackupCodes(userID)
+			}()
+
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+// MigrateLegacyBackupCodes migrates a user's remaining legacy backup codes to the indexed format.
+func (db *DB) MigrateLegacyBackupCodes(userID int64) error {
+	rows, err := db.Query(`
+		SELECT id, code FROM backup_codes
+		WHERE user_id = ? AND used = 0 AND code != '' AND (fast_hash IS NULL OR fast_hash = '')
+	`, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type legacyCode struct {
+		id   int64
+		code string
+	}
+	var legacyCodes []legacyCode
+	for rows.Next() {
+		var lc legacyCode
+		if err := rows.Scan(&lc.id, &lc.code); err == nil {
+			legacyCodes = append(legacyCodes, lc)
+		}
+	}
+	rows.Close()
+
+	for _, lc := range legacyCodes {
+		fHash := fastHash(lc.code)
+		sHash, err := slowHash(lc.code)
+		if err != nil {
+			continue
+		}
+
+		_, _ = db.Exec(`
+			UPDATE backup_codes
+			SET fast_hash = ?, slow_hash = ?, code = ''
+			WHERE id = ?
+		`, fHash, sHash, lc.id)
+	}
+
+	return nil
+}
+
+func fastHash(code string) string {
+	h := sha256.Sum256([]byte(code))
+	return fmt.Sprintf("%x", h)
+}
+
+func slowHash(code string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(code), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
 }
 
 // CreateSession creates a session.

@@ -6,17 +6,47 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
+type SessionLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]int
+}
+
+func (sl *SessionLimiter) IsLimitExceeded(key string, limit int) bool {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	return sl.attempts[key] >= limit
+}
+
+func (sl *SessionLimiter) RecordFailedAttempt(key string) {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	sl.attempts[key]++
+}
+
+func (sl *SessionLimiter) Reset(key string) {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	delete(sl.attempts, key)
+}
+
 type Server struct {
-	db *DB
+	db          *DB
+	rateLimiter *SessionLimiter
 }
 
 func NewServer(db *DB) *Server {
-	return &Server{db: db}
+	return &Server{
+		db: db,
+		rateLimiter: &SessionLimiter{
+			attempts: make(map[string]int),
+		},
+	}
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, data interface{}) {
@@ -186,6 +216,11 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Password verified successfully! Trigger background migration of remaining legacy backup codes
+	go func() {
+		_ = s.db.MigrateLegacyBackupCodes(user.ID)
+	}()
+
 	// Capture device IP and details
 	ip := r.Header.Get("X-Forwarded-For")
 	if ip == "" {
@@ -277,6 +312,13 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Rate limiter: Enforce strict verification limit of 3 failed attempts per session (MFA token).
+	// This blocks repeated failed attempts before ANY database lookup occurs.
+	if s.rateLimiter.IsLimitExceeded(req.MFAToken, 3) {
+		s.writeError(w, http.StatusTooManyRequests, "Too many failed verification attempts")
+		return
+	}
+
 	userID, err := s.db.GetMFAChallenge(req.MFAToken)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, "Database error validating challenge")
@@ -284,6 +326,7 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if userID == 0 {
+		s.rateLimiter.RecordFailedAttempt(req.MFAToken)
 		s.writeError(w, http.StatusUnauthorized, "Invalid or expired MFA challenge token")
 		return
 	}
@@ -317,9 +360,18 @@ func (s *Server) LoginMFAHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !validCode {
+		s.rateLimiter.RecordFailedAttempt(req.MFAToken)
 		s.writeError(w, http.StatusUnauthorized, "Invalid verification code or recovery backup code")
 		return
 	}
+
+	// Code is valid! Reset rate limiter for this MFA session
+	s.rateLimiter.Reset(req.MFAToken)
+
+	// Trigger background migration of remaining legacy backup codes on successful MFA login
+	go func() {
+		_ = s.db.MigrateLegacyBackupCodes(user.ID)
+	}()
 
 	// Validated! Create session
 	sessionToken, err := GenerateToken()
