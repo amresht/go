@@ -1,11 +1,14 @@
 package identity
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 )
 
@@ -80,6 +83,8 @@ func (db *DB) createTables() error {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		user_id INTEGER NOT NULL,
 		code TEXT NOT NULL,
+		fast_hash TEXT,
+		slow_hash TEXT,
 		used INTEGER NOT NULL DEFAULT 0,
 		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 	);`
@@ -111,6 +116,16 @@ func (db *DB) createTables() error {
 			return err
 		}
 	}
+
+	// Migrate existing database schemas if columns are missing
+	_, _ = db.Exec("ALTER TABLE backup_codes ADD COLUMN fast_hash TEXT;")
+	_, _ = db.Exec("ALTER TABLE backup_codes ADD COLUMN slow_hash TEXT;")
+
+	// Create index on fast_hash
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_backup_codes_fast_hash ON backup_codes(fast_hash);"); err != nil {
+		return fmt.Errorf("failed to create index on backup_codes: %w", err)
+	}
+
 	return nil
 }
 
@@ -214,14 +229,21 @@ func (db *DB) SaveBackupCodes(userID int64, codes []string) error {
 		return err
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO backup_codes (user_id, code, used) VALUES (?, ?, 0)`)
+	stmt, err := tx.Prepare(`INSERT INTO backup_codes (user_id, code, fast_hash, slow_hash, used) VALUES (?, '', ?, ?, 0)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for _, code := range codes {
-		if _, err := stmt.Exec(userID, code); err != nil {
+		fastHash := computeFastHash(code)
+		slowHashBytes, err := bcrypt.GenerateFromPassword([]byte(code), bcrypt.DefaultCost)
+		if err != nil {
+			return err
+		}
+		slowHash := string(slowHashBytes)
+
+		if _, err := stmt.Exec(userID, fastHash, slowHash); err != nil {
 			return err
 		}
 	}
@@ -229,29 +251,125 @@ func (db *DB) SaveBackupCodes(userID int64, codes []string) error {
 	return tx.Commit()
 }
 
+func computeFastHash(code string) string {
+	h := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(h[:])
+}
+
 // UseBackupCode verifies if a backup code is valid and marks it used.
 func (db *DB) UseBackupCode(userID int64, code string) (bool, error) {
-	row := db.QueryRow(`
-		SELECT id FROM backup_codes
-		WHERE user_id = ? AND code = ? AND used = 0
-		LIMIT 1
-	`, userID, code)
+	// 1. Step A: Fast Indexed Lookup
+	inputFastHash := computeFastHash(code)
 
 	var id int64
-	err := row.Scan(&id)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	var slowHash string
+	row := db.QueryRow(`
+		SELECT id, slow_hash FROM backup_codes
+		WHERE user_id = ? AND fast_hash = ? AND used = 0
+		LIMIT 1
+	`, userID, inputFastHash)
+
+	err := row.Scan(&id, &slowHash)
+	if err == nil {
+		// Found in fast index. Perform slow cryptographic validation.
+		if slowHash == "" {
 			return false, nil
 		}
+
+		err = bcrypt.CompareHashAndPassword([]byte(slowHash), []byte(code))
+		if err != nil {
+			return false, nil
+		}
+
+		// Validation succeeds: mark as used
+		_, err = db.Exec(`UPDATE backup_codes SET used = 1 WHERE id = ?`, id)
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 
-	_, err = db.Exec(`UPDATE backup_codes SET used = 1 WHERE id = ?`, id)
+	// 2. Step B: Fallback to Legacy Unindexed Codes
+	// Query active legacy (unindexed) codes for this user
+	rows, err := db.Query(`
+		SELECT id, code FROM backup_codes
+		WHERE user_id = ? AND (fast_hash IS NULL OR fast_hash = '') AND used = 0
+	`, userID)
 	if err != nil {
 		return false, err
 	}
+	defer rows.Close()
 
-	return true, nil
+	var legacyMatchID int64
+	type legacyCodeRecord struct {
+		id   int64
+		code string
+	}
+	var legacyCodes []legacyCodeRecord
+
+	for rows.Next() {
+		var r legacyCodeRecord
+		if err := rows.Scan(&r.id, &r.code); err != nil {
+			return false, err
+		}
+		legacyCodes = append(legacyCodes, r)
+	}
+	rows.Close()
+
+	for _, r := range legacyCodes {
+		if r.code == code {
+			legacyMatchID = r.id
+			break
+		}
+	}
+
+	if legacyMatchID > 0 {
+		// Mark legacy code as used
+		_, err = db.Exec(`UPDATE backup_codes SET used = 1 WHERE id = ?`, legacyMatchID)
+		if err != nil {
+			return false, err
+		}
+
+		// Automatic Migration: Migrate remaining legacy codes
+		remRows, err := db.Query(`
+			SELECT id, code FROM backup_codes
+			WHERE user_id = ? AND (fast_hash IS NULL OR fast_hash = '') AND used = 0
+		`, userID)
+		if err == nil {
+			var remaining []legacyCodeRecord
+			for remRows.Next() {
+				var r legacyCodeRecord
+				if err := remRows.Scan(&r.id, &r.code); err == nil {
+					remaining = append(remaining, r)
+				}
+			}
+			remRows.Close()
+
+			tx, err := db.Begin()
+			if err == nil {
+				defer tx.Rollback()
+				stmt, err := tx.Prepare(`UPDATE backup_codes SET fast_hash = ?, slow_hash = ?, code = '' WHERE id = ?`)
+				if err == nil {
+					defer stmt.Close()
+					for _, r := range remaining {
+						fh := computeFastHash(r.code)
+						shBytes, err := bcrypt.GenerateFromPassword([]byte(r.code), bcrypt.DefaultCost)
+						if err == nil {
+							_, _ = stmt.Exec(fh, string(shBytes), r.id)
+						}
+					}
+					_ = tx.Commit()
+				}
+			}
+		}
+
+		return true, nil
+	}
+
+	// 3. Step C: Not Found
+	return false, nil
 }
 
 // CreateSession creates a session.

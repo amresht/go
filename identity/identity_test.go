@@ -2,6 +2,7 @@ package identity
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -286,5 +287,189 @@ func TestIdentityServiceFlow(t *testing.T) {
 	authSessionsHandler(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("Expected status 401 using a logged out session, got %d", w.Code)
+	}
+}
+
+func TestHybridBackupCodeAndRateLimiting(t *testing.T) {
+	// 1. Initialize DB and Server
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("Failed to initialize test DB: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+
+	// Register a test user
+	userID, err := db.CreateUser("user_hybrid", "hybrid@example.com", "hash")
+	if err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
+
+	// 2. Test fast indexed lookup (indexed backup codes)
+	// Let's generate and save backup codes using the updated SaveBackupCodes
+	originalCodes := []string{"code1111", "code2222", "code3333"}
+	err = db.SaveBackupCodes(userID, originalCodes)
+	if err != nil {
+		t.Fatalf("Failed to save backup codes: %v", err)
+	}
+
+	// Let's verify that plaintext code is NOT stored in the database
+	var storedPlaintext string
+	err = db.QueryRow("SELECT code FROM backup_codes WHERE user_id = ? LIMIT 1", userID).Scan(&storedPlaintext)
+	if err != nil {
+		t.Fatalf("Failed to query backup codes: %v", err)
+	}
+	if storedPlaintext != "" {
+		t.Errorf("Expected stored plaintext code to be empty, got %q", storedPlaintext)
+	}
+
+	// Verify a valid backup code succeeds
+	success, err := db.UseBackupCode(userID, "code1111")
+	if err != nil {
+		t.Fatalf("UseBackupCode failed: %v", err)
+	}
+	if !success {
+		t.Errorf("Expected backup code validation to succeed")
+	}
+
+	// Verify that code is now marked used
+	success, err = db.UseBackupCode(userID, "code1111")
+	if err != nil {
+		t.Fatalf("UseBackupCode failed: %v", err)
+	}
+	if success {
+		t.Errorf("Expected used backup code validation to fail")
+	}
+
+	// Verify invalid code fails
+	success, err = db.UseBackupCode(userID, "invalidcode")
+	if err != nil {
+		t.Fatalf("UseBackupCode failed: %v", err)
+	}
+	if success {
+		t.Errorf("Expected invalid backup code validation to fail")
+	}
+
+	// 3. Test legacy unindexed backup code fallback & auto-migration
+	// Manually insert legacy unindexed backup codes
+	_, err = db.Exec(`
+		INSERT INTO backup_codes (user_id, code, fast_hash, slow_hash, used)
+		VALUES (?, ?, NULL, NULL, 0)
+	`, userID, "legacy_code_1")
+	if err != nil {
+		t.Fatalf("Failed to insert legacy code 1: %v", err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO backup_codes (user_id, code, fast_hash, slow_hash, used)
+		VALUES (?, ?, NULL, NULL, 0)
+	`, userID, "legacy_code_2")
+	if err != nil {
+		t.Fatalf("Failed to insert legacy code 2: %v", err)
+	}
+
+	// Verify using legacy_code_1 succeeds and migrates remaining codes
+	success, err = db.UseBackupCode(userID, "legacy_code_1")
+	if err != nil {
+		t.Fatalf("UseBackupCode legacy failed: %v", err)
+	}
+	if !success {
+		t.Errorf("Expected legacy backup code validation to succeed")
+	}
+
+	// Verify legacy_code_1 is marked as used
+	success, err = db.UseBackupCode(userID, "legacy_code_1")
+	if err != nil {
+		t.Fatalf("UseBackupCode legacy failed: %v", err)
+	}
+	if success {
+		t.Errorf("Expected used legacy backup code to fail")
+	}
+
+	// Now check remaining legacy code: legacy_code_2 should have been migrated!
+	// It means legacy_code_2 is no longer plaintext, and fast_hash & slow_hash are computed.
+	var codeVal string
+	var fastHashVal sql.NullString
+	var slowHashVal sql.NullString
+	err = db.QueryRow("SELECT code, fast_hash, slow_hash FROM backup_codes WHERE user_id = ? AND used = 0", userID).Scan(&codeVal, &fastHashVal, &slowHashVal)
+	if err != nil {
+		t.Fatalf("Failed to query remaining code: %v", err)
+	}
+	if codeVal != "" {
+		t.Errorf("Expected migrated remaining code's plaintext column to be cleared, got %q", codeVal)
+	}
+	if !fastHashVal.Valid || fastHashVal.String == "" {
+		t.Errorf("Expected migrated remaining code to have fast_hash set")
+	}
+	if !slowHashVal.Valid || slowHashVal.String == "" {
+		t.Errorf("Expected migrated remaining code to have slow_hash set")
+	}
+
+	// Verify we can successfully log in using the newly migrated legacy_code_2!
+	success, err = db.UseBackupCode(userID, "legacy_code_2")
+	if err != nil {
+		t.Fatalf("UseBackupCode on migrated legacy code failed: %v", err)
+	}
+	if !success {
+		t.Errorf("Expected validation of migrated legacy code to succeed")
+	}
+
+	// 4. Test rate limiting
+	// Setup user mfa with totp or a mock secret
+	secret := "MYTOTPSECRETMOCK"
+	mfaType := "totp"
+	err = db.UpdateUserMFA(userID, true, secret, mfaType)
+	if err != nil {
+		t.Fatalf("UpdateUserMFA failed: %v", err)
+	}
+
+	// Create an MFA challenge
+	challengeToken, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken failed: %v", err)
+	}
+	expiresAt := time.Now().Add(5 * time.Minute)
+	err = db.CreateMFAChallenge(challengeToken, userID, expiresAt)
+	if err != nil {
+		t.Fatalf("CreateMFAChallenge failed: %v", err)
+	}
+
+	// We make repeated failed attempts using LoginMFAHandler until blocked
+	// Since maxLimit is 5 within 5 minutes, 6th attempt should return 429
+	// Let's call LoginMFAHandler repeatedly
+	for i := 1; i <= 6; i++ {
+		// Since challengeToken is single use and gets deleted on GetMFAChallenge, we recreate it for each attempt
+		trialChallenge, err := GenerateToken()
+		if err != nil {
+			t.Fatalf("GenerateToken failed: %v", err)
+		}
+		err = db.CreateMFAChallenge(trialChallenge, userID, expiresAt)
+		if err != nil {
+			t.Fatalf("CreateMFAChallenge failed: %v", err)
+		}
+
+		mfaReq := LoginMFARequest{
+			MFAToken: trialChallenge,
+			Code:     "wrongcode",
+		}
+		body, _ := json.Marshal(mfaReq)
+		req := httptest.NewRequest(http.MethodPost, "/api/login/mfa", bytes.NewBuffer(body))
+		req.Header.Set("X-Real-IP", "1.2.3.4") // Fixed IP for rate limiting
+		w := httptest.NewRecorder()
+
+		server.LoginMFAHandler(w, req)
+
+		if i <= 5 {
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("Attempt %d: expected 401 Unauthorized, got %d. Body: %s", i, w.Code, w.Body.String())
+			}
+		} else {
+			if w.Code != http.StatusTooManyRequests {
+				t.Errorf("Attempt %d: expected 429 Too Many Requests, got %d. Body: %s", i, w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), "Too many failed attempts") {
+				t.Errorf("Expected rate limit error message, got %s", w.Body.String())
+			}
+		}
 	}
 }
