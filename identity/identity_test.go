@@ -288,3 +288,180 @@ func TestIdentityServiceFlow(t *testing.T) {
 		t.Errorf("Expected status 401 using a logged out session, got %d", w.Code)
 	}
 }
+
+func TestLegacyAndIndexedBackupCodes(t *testing.T) {
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("Failed to initialize test DB: %v", err)
+	}
+	defer db.Close()
+
+	// Register user
+	userID, err := db.CreateUser("legacyuser", "legacy@example.com", "passwordhash123")
+	if err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
+
+	// Manually insert legacy unindexed backup codes (storing plaintext in 'code', and leaving fast_hash/slow_hash empty)
+	_, err = db.Exec(`
+		INSERT INTO backup_codes (user_id, code, used)
+		VALUES (?, 'legacy01', 0), (?, 'legacy02', 0), (?, 'legacy03', 0)
+	`, userID, userID, userID)
+	if err != nil {
+		t.Fatalf("Failed to insert legacy backup codes: %v", err)
+	}
+
+	// Verify unindexed legacy backup code works on first attempt
+	ok, err := db.UseBackupCode(userID, "legacy01")
+	if err != nil {
+		t.Fatalf("UseBackupCode failed for legacy01: %v", err)
+	}
+	if !ok {
+		t.Fatalf("Expected legacy01 to be a valid backup code")
+	}
+
+	// Wait briefly for the background migration goroutine to finish
+	time.Sleep(150 * time.Millisecond)
+
+	// Verify legacy01 is now marked as used
+	var used int
+	err = db.QueryRow(`SELECT used FROM backup_codes WHERE user_id = ? AND code = 'legacy01'`, userID).Scan(&used)
+	if err != nil {
+		t.Fatalf("Failed to query used status of legacy01: %v", err)
+	}
+	if used != 1 {
+		t.Errorf("Expected legacy01 to be used, got %d", used)
+	}
+
+	// Verify the remaining legacy codes ('legacy02' and 'legacy03') have been upgraded to the indexed format:
+	// They should have their 'code' column cleared and their 'fast_hash'/'slow_hash' columns populated.
+	var code, fHash, sHash string
+	err = db.QueryRow(`
+		SELECT code, coalesce(fast_hash, ''), coalesce(slow_hash, ''), used 
+		FROM backup_codes 
+		WHERE user_id = ? AND fast_hash = ?
+	`, userID, fastHash("legacy02")).Scan(&code, &fHash, &sHash, &used)
+	if err != nil {
+		t.Fatalf("Failed to query migrated backup code legacy02: %v", err)
+	}
+	if code != "" {
+		t.Errorf("Expected plaintext code column to be cleared, got %q", code)
+	}
+	if fHash != fastHash("legacy02") {
+		t.Errorf("Expected fast_hash to be %s, got %s", fastHash("legacy02"), fHash)
+	}
+	if sHash == "" {
+		t.Errorf("Expected slow_hash to be populated")
+	}
+	if used != 0 {
+		t.Errorf("Expected migrated legacy02 to be unused, got %d", used)
+	}
+
+	// Verify that we can log in with a migrated backup code 'legacy02' (now using indexed fast lookup and single bcrypt check)
+	ok, err = db.UseBackupCode(userID, "legacy02")
+	if err != nil {
+		t.Fatalf("UseBackupCode failed for migrated legacy02: %v", err)
+	}
+	if !ok {
+		t.Fatalf("Expected migrated legacy02 to be successfully validated")
+	}
+
+	// Verify that a nonexistent backup code immediately fails without matching
+	ok, err = db.UseBackupCode(userID, "nonexistent")
+	if err != nil {
+		t.Fatalf("UseBackupCode failed for nonexistent: %v", err)
+	}
+	if ok {
+		t.Fatalf("Expected nonexistent backup code to fail")
+	}
+}
+
+func TestLoginMFARateLimiter(t *testing.T) {
+	db, err := InitDB(":memory:")
+	if err != nil {
+		t.Fatalf("Failed to initialize test DB: %v", err)
+	}
+	defer db.Close()
+
+	server := NewServer(db)
+
+	// Create user
+	userID, err := db.CreateUser("ratelimituser", "ratelimit@example.com", "password123")
+	if err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
+
+	// Enable MFA for this user
+	secret := "SECRET12345"
+	mfaType := "totp"
+	err = db.UpdateUserMFA(userID, true, secret, mfaType)
+	if err != nil {
+		t.Fatalf("Failed to enable MFA: %v", err)
+	}
+
+	// Generate MFA Token (Challenge Token)
+	mfaToken, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("Failed to generate MFA token: %v", err)
+	}
+	expiresAt := time.Now().Add(5 * time.Minute)
+	if err := db.CreateMFAChallenge(mfaToken, userID, expiresAt); err != nil {
+		t.Fatalf("Failed to create MFA challenge: %v", err)
+	}
+
+	// Perform 3 failed attempts
+	for i := 1; i <= 3; i++ {
+		loginMfaReq := LoginMFARequest{
+			MFAToken: mfaToken,
+			Code:     fmt.Sprintf("wrong-%d", i),
+		}
+		body, _ := json.Marshal(loginMfaReq)
+		req := httptest.NewRequest(http.MethodPost, "/api/login/mfa", bytes.NewBuffer(body))
+		w := httptest.NewRecorder()
+
+		server.LoginMFAHandler(w, req)
+
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("Attempt %d: expected status 401, got %d. Body: %s", i, w.Code, w.Body.String())
+		}
+	}
+
+	// The 4th attempt should be blocked by the rate limiter (returning 429 Too Many Requests)
+	loginMfaReq := LoginMFARequest{
+		MFAToken: mfaToken,
+		Code:     "123456", // even if it were the correct code
+	}
+	body, _ := json.Marshal(loginMfaReq)
+	req := httptest.NewRequest(http.MethodPost, "/api/login/mfa", bytes.NewBuffer(body))
+	w := httptest.NewRecorder()
+
+	server.LoginMFAHandler(w, req)
+
+	if w.Code != http.StatusTooManyRequests {
+		t.Errorf("Expected 4th attempt to be blocked with status 429, got %d. Body: %s", w.Code, w.Body.String())
+	}
+
+	// Verify that a different session (different mfa token) is NOT blocked
+	mfaToken2, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("Failed to generate second MFA token: %v", err)
+	}
+	if err := db.CreateMFAChallenge(mfaToken2, userID, expiresAt); err != nil {
+		t.Fatalf("Failed to create second MFA challenge: %v", err)
+	}
+
+	loginMfaReq2 := LoginMFARequest{
+		MFAToken: mfaToken2,
+		Code:     "wrong-code-2",
+	}
+	body2, _ := json.Marshal(loginMfaReq2)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/login/mfa", bytes.NewBuffer(body2))
+	w2 := httptest.NewRecorder()
+
+	server.LoginMFAHandler(w2, req2)
+
+	// Since this is the first attempt on token 2, it should return 401, not 429!
+	if w2.Code != http.StatusUnauthorized {
+		t.Errorf("Expected 401 on new session token, got %d. Body: %s", w2.Code, w2.Body.String())
+	}
+}
