@@ -9,6 +9,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
 )
 
 type MySQLDBConn struct {
@@ -54,16 +57,87 @@ var (
 )
 
 func init() {
-	file, err := os.OpenFile("C:\\AMRESH\\go\\src\\goApp\\logs\\App.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+	InfoLogger = log.New(os.Stdout, "INFO:", log.Ldate|log.Ltime|log.Lshortfile)
+	DebugLogger = log.New(os.Stdout, "DEBUG:", log.Ldate|log.Ltime|log.Lshortfile)
+	WarningLogger = log.New(os.Stdout, "WARN:", log.Ldate|log.Ltime|log.Lshortfile)
+	ErrorLogger = log.New(os.Stdout, "ERROR:", log.Ldate|log.Ltime|log.Lshortfile)
+	FatalLogger = log.New(os.Stdout, "FATAL:", log.Ldate|log.Ltime|log.Lshortfile)
+}
+
+func overrideWithEnv(prefix string, v reflect.Value) {
+	if v.Kind() == reflect.Ptr {
+		v = v.Elem()
+	}
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		val := v.Field(i)
+
+		tag := field.Tag.Get("json")
+		if tag == "" {
+			tag = field.Name
+		}
+
+		envKey := tag
+		if prefix != "" {
+			envKey = prefix + "_" + tag
+		}
+
+		if val.Kind() == reflect.Struct {
+			overrideWithEnv(envKey, val)
+			continue
+		}
+
+		if val.Kind() == reflect.Slice {
+			if envVal := os.Getenv(envKey); envVal != "" {
+				newSlice := reflect.New(val.Type())
+				if err := json.Unmarshal([]byte(envVal), newSlice.Interface()); err == nil {
+					val.Set(newSlice.Elem())
+				}
+			}
+			continue
+		}
+
+		if envVal := os.Getenv(envKey); envVal != "" {
+			switch val.Kind() {
+			case reflect.String:
+				val.SetString(envVal)
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				if parsed, err := strconv.ParseInt(envVal, 10, 64); err == nil {
+					val.SetInt(parsed)
+				}
+			}
+		}
+	}
+}
+
+func setupLoggers(config MyConfig) {
+	appLogPath := filepath.FromSlash(config.AppLogPath)
+	errLogPath := filepath.FromSlash(config.ErrLogPath)
+
+	os.MkdirAll(filepath.Dir(appLogPath), 0755)
+	appFile, err := os.OpenFile(appLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
 	if err != nil {
-		log.Fatal(err)
+		FatalLogger.Println("Failed to open app log file:", err)
+	} else {
+		InfoLogger.SetOutput(appFile)
+		DebugLogger.SetOutput(appFile)
+		WarningLogger.SetOutput(appFile)
 	}
 
-	InfoLogger = log.New(file, "INFO:", log.Ldate|log.Ltime|log.Lshortfile)
-	DebugLogger = log.New(file, "DEBUG:", log.Ldate|log.Ltime|log.Lshortfile)
-	WarningLogger = log.New(file, "WARN:", log.Ldate|log.Ltime|log.Lshortfile)
-	ErrorLogger = log.New(file, "ERROR:", log.Ldate|log.Ltime|log.Lshortfile)
-	FatalLogger = log.New(file, "FATAL:", log.Ldate|log.Ltime|log.Lshortfile)
+	errFile := appFile
+	if errLogPath != "" && errLogPath != appLogPath {
+		os.MkdirAll(filepath.Dir(errLogPath), 0755)
+		errFile, err = os.OpenFile(errLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+		if err != nil {
+			FatalLogger.Println("Failed to open err log file:", err)
+			errFile = appFile
+		}
+	}
+	if errFile != nil {
+		ErrorLogger.SetOutput(errFile)
+		FatalLogger.SetOutput(errFile)
+	}
 }
 
 func MyLoadJSON() MyConfig {
@@ -95,6 +169,10 @@ func MyLoadJSON() MyConfig {
 	} else {
 		InfoLogger.Println("JSON config loaded successfully.....")
 	}
+
+	overrideWithEnv("", reflect.ValueOf(&VarConfig))
+	setupLoggers(VarConfig)
+
 	return VarConfig
 
 }
